@@ -104,7 +104,11 @@ export class Room implements DurableObject {
   }
 
   private deny(ws: WebSocket) {
-    try { ws.send('{"t":"denied"}'); ws.close(4403, 'Denied'); } catch { /* closed */ }
+    try {
+      ws.serializeAttachment({ ok: false }); // a refused connection never counts as that player being here
+      ws.send('{"t":"denied"}');
+      ws.close(4403, 'Denied');
+    } catch { /* closed */ }
   }
 
   private keys: Record<string, string> | null = null; // player id -> hash of that player's key
@@ -143,7 +147,12 @@ export class Room implements DurableObject {
   private async verified(ws: WebSocket, pid: string): Promise<boolean> {
     if (!this.authed(ws)) return false;
     const saved = (await this.loadKeys())[pid];
-    if (saved === undefined) return true;
+    if (saved === undefined) {
+      // No key on file is only fine for someone who isn't in the game yet (about to join or create).
+      // A seated player with no key can't be told from an impostor, so it fails closed.
+      if (this.state?.players.some((p) => p.id === pid)) { this.deny(ws); return false; }
+      return true;
+    }
     if ((ws.deserializeAttachment() as { h?: string } | null)?.h === saved) return true;
     this.deny(ws);
     return false;
@@ -155,9 +164,10 @@ export class Room implements DurableObject {
     const hash = await sha256(key);
     const saved = (await this.loadKeys())[pid];
     if (saved !== undefined && saved !== hash) return this.deny(ws); // someone else is using this id
+    const s = await this.load();
+    if (saved === undefined && s?.players.some((p) => p.id === pid)) return this.deny(ws); // seated, but no key on file
     // Remembered on the socket for now; saved for good once this id joins the game (see bind).
     ws.serializeAttachment({ ok: true, h: hash });
-    const s = await this.load();
     if (!s) { ws.send(JSON.stringify({ t: 'empty' })); return; }
     const next = setOnline(s, pid, true);
     if (next !== s) await this.save(next);
