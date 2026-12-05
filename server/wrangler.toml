@@ -1,0 +1,17 @@
+# Pocket Party room server (TikTalk rooms). Deploy with: npx wrangler deploy
+# (needs a free Cloudflare account; Durable Objects with SQLite storage are on the free plan)
+name = "pocket-party-rooms"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[vars]
+# Comma-separated list of site origins allowed to open rooms, e.g. "https://pocket-party.pages.dev"
+ALLOWED_ORIGINS = "https://pocket-party.pages.dev"

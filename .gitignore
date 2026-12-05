@@ -1,0 +1,13 @@
+# dependencies and build output (rebuild with: npm install && npm run build)
+node_modules/
+dist/
+
+# Cloudflare local state and secrets
+.wrangler/
+.dev.vars
+.env
+.env.*
+
+# misc
+*.log
+.DS_Store
