@@ -20,7 +20,9 @@ interface Env { ROOMS: DurableObjectNamespace; ALLOWED_ORIGINS?: string }
 // has said hello it gets no state and its actions are ignored.
 // A key is only saved (as a hash, never sent out) once its id is a player in the game, and dropped
 // again when that player leaves. So strangers poking at a room can't fill its storage, and a room
-// with no game in it never writes anything. Every later connection with a saved id has to match.
+// with no game in it never writes anything. Every later connection with a saved id has to match, and when an
+// id's key is saved, any other connection that used a different key for it is cut off.
+// A game that was already running before keys existed has no keys to check, so it is ended (see load).
 const KEY_RE = /^[a-zA-Z0-9]{16,64}$/;
 
 async function sha256(text: string): Promise<string> {
@@ -58,7 +60,16 @@ export class Room implements DurableObject {
 
   private async load(): Promise<State | null> {
     if (!this.loaded) {
-      this.state = (await this.ctx.storage.get<State>('state')) ?? null;
+      const s = (await this.ctx.storage.get<State>('state')) ?? null;
+      if (s && (await this.ctx.storage.get('keys')) === undefined) {
+        // A game from before keys existed. Nobody in it can prove who they are, and trusting whoever
+        // reconnects first would let a stranger take a seat, so it ends here (see the note above KEY_RE).
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.state = null;
+      } else {
+        this.state = s;
+      }
       this.loaded = true;
     }
     return this.state;
@@ -111,9 +122,31 @@ export class Room implements DurableObject {
     const inGame = new Set(s.players.map((p) => p.id));
     let changed = false;
     const hash = (ws.deserializeAttachment() as { h?: string } | null)?.h;
-    if (hash && inGame.has(pid) && keys[pid] === undefined) { keys[pid] = hash; changed = true; }
+    if (hash && inGame.has(pid) && keys[pid] === undefined) {
+      keys[pid] = hash;
+      changed = true;
+      // Any other connection that said hello for this id with a different key (before the id was
+      // taken) is cut off: from now on only the key that joined may act as this player.
+      for (const other of this.ctx.getWebSockets(pid)) {
+        if (other === ws) continue;
+        if ((other.deserializeAttachment() as { h?: string } | null)?.h !== hash) {
+          other.serializeAttachment({ ok: false });
+          this.deny(other);
+        }
+      }
+    }
     for (const id of Object.keys(keys)) if (!inGame.has(id)) { delete keys[id]; changed = true; }
     if (changed) await this.ctx.storage.put('keys', keys);
+  }
+
+  /** Said hello, and (when this id has a saved key) is still using that key. */
+  private async verified(ws: WebSocket, pid: string): Promise<boolean> {
+    if (!this.authed(ws)) return false;
+    const saved = (await this.loadKeys())[pid];
+    if (saved === undefined) return true;
+    if ((ws.deserializeAttachment() as { h?: string } | null)?.h === saved) return true;
+    this.deny(ws);
+    return false;
   }
 
   private async hello(ws: WebSocket, pid: string, key: unknown) {
@@ -126,8 +159,6 @@ export class Room implements DurableObject {
     ws.serializeAttachment({ ok: true, h: hash });
     const s = await this.load();
     if (!s) { ws.send(JSON.stringify({ t: 'empty' })); return; }
-    // A game that started before keys existed: whoever reconnects first for a seat keeps it.
-    if (saved === undefined) await this.bind(ws, pid);
     const next = setOnline(s, pid, true);
     if (next !== s) await this.save(next);
     this.send(ws, pid);
@@ -144,22 +175,24 @@ export class Room implements DurableObject {
 
     if (msg.t === 'ping') { ws.send(JSON.stringify({ t: 'pong', now })); return; }
     if (msg.t === 'hello') { await this.hello(ws, pid, msg.key); return; }
-    if (!this.authed(ws)) return;
+    if (!(await this.verified(ws, pid))) return;
 
     if (msg.t === 'create') {
       if (s) { ws.send(JSON.stringify({ t: 'taken' })); return; }
       const code = this.ctx.getTags(ws)[1];
       // Run the client's settings through the reducer so they get the same limits.
       const fresh = createState(code, pid, String(msg.name || ''), defaultSettings(bank), now);
-      await this.save(reduce(fresh, { t: 'settings', patch: msg.settings || {} }, pid, bank, now));
-      await this.bind(ws, pid);
+      const made = reduce(fresh, { t: 'settings', patch: msg.settings || {} }, pid, bank, now);
+      this.state = made;
+      await this.bind(ws, pid); // keys first, then the game: a game without keys would count as pre-key and be wiped
+      await this.save(made);
       this.broadcast();
       return;
     }
 
     if (msg.t === 'act' && s && msg.a && typeof msg.a.t === 'string') {
       const next = reduce(s, msg.a, pid, bank, now);
-      if (next !== s) { await this.save(next); await this.bind(ws, pid); this.broadcast(); }
+      if (next !== s) { this.state = next; await this.bind(ws, pid); await this.save(next); this.broadcast(); }
     }
   }
 
