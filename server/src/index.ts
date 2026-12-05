@@ -16,11 +16,12 @@ const CLOSED_MS = 10 * 60 * 1000; // a closed game's room is wiped 10 minutes la
 interface Env { ROOMS: DurableObjectNamespace; ALLOWED_ORIGINS?: string }
 
 // Player ids are public (every client sees them in the room state), so an id alone proves nothing.
-// Each browser also holds a secret key and sends it as its first message ("hello"). The first key
-// seen for an id is remembered (as a hash only, never sent out) and every later connection with
-// that id has to match it. Until a socket has said hello it gets no state and its actions are ignored.
+// Each browser also holds a secret key and sends it as its first message ("hello"). Until a socket
+// has said hello it gets no state and its actions are ignored.
+// A key is only saved (as a hash, never sent out) once its id is a player in the game, and dropped
+// again when that player leaves. So strangers poking at a room can't fill its storage, and a room
+// with no game in it never writes anything. Every later connection with a saved id has to match.
 const KEY_RE = /^[a-zA-Z0-9]{16,64}$/;
-const MAX_KEYS = 100; // a room is at most 18 players plus spectators; this only stops junk filling storage
 
 async function sha256(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -95,21 +96,38 @@ export class Room implements DurableObject {
     try { ws.send('{"t":"denied"}'); ws.close(4403, 'Denied'); } catch { /* closed */ }
   }
 
+  private keys: Record<string, string> | null = null; // player id -> hash of that player's key
+
+  private async loadKeys(): Promise<Record<string, string>> {
+    if (!this.keys) this.keys = (await this.ctx.storage.get<Record<string, string>>('keys')) ?? {};
+    return this.keys;
+  }
+
+  /** Save the key of anyone who is now a player, and forget the keys of people who are not (any more). */
+  private async bind(ws: WebSocket, pid: string) {
+    const s = this.state;
+    if (!s) return;
+    const keys = await this.loadKeys();
+    const inGame = new Set(s.players.map((p) => p.id));
+    let changed = false;
+    const hash = (ws.deserializeAttachment() as { h?: string } | null)?.h;
+    if (hash && inGame.has(pid) && keys[pid] === undefined) { keys[pid] = hash; changed = true; }
+    for (const id of Object.keys(keys)) if (!inGame.has(id)) { delete keys[id]; changed = true; }
+    if (changed) await this.ctx.storage.put('keys', keys);
+  }
+
   private async hello(ws: WebSocket, pid: string, key: unknown) {
     if (this.authed(ws)) return;
     if (typeof key !== 'string' || !KEY_RE.test(key)) return this.deny(ws);
     const hash = await sha256(key);
-    const keys = (await this.ctx.storage.get<Record<string, string>>('keys')) ?? {};
-    if (keys[pid] === undefined) {
-      if (Object.keys(keys).length >= MAX_KEYS) return this.deny(ws);
-      keys[pid] = hash;
-      await this.ctx.storage.put('keys', keys);
-    } else if (keys[pid] !== hash) {
-      return this.deny(ws); // someone else is using this id
-    }
-    ws.serializeAttachment({ ok: true });
+    const saved = (await this.loadKeys())[pid];
+    if (saved !== undefined && saved !== hash) return this.deny(ws); // someone else is using this id
+    // Remembered on the socket for now; saved for good once this id joins the game (see bind).
+    ws.serializeAttachment({ ok: true, h: hash });
     const s = await this.load();
     if (!s) { ws.send(JSON.stringify({ t: 'empty' })); return; }
+    // A game that started before keys existed: whoever reconnects first for a seat keeps it.
+    if (saved === undefined) await this.bind(ws, pid);
     const next = setOnline(s, pid, true);
     if (next !== s) await this.save(next);
     this.send(ws, pid);
@@ -134,13 +152,14 @@ export class Room implements DurableObject {
       // Run the client's settings through the reducer so they get the same limits.
       const fresh = createState(code, pid, String(msg.name || ''), defaultSettings(bank), now);
       await this.save(reduce(fresh, { t: 'settings', patch: msg.settings || {} }, pid, bank, now));
+      await this.bind(ws, pid);
       this.broadcast();
       return;
     }
 
     if (msg.t === 'act' && s && msg.a && typeof msg.a.t === 'string') {
       const next = reduce(s, msg.a, pid, bank, now);
-      if (next !== s) { await this.save(next); this.broadcast(); }
+      if (next !== s) { await this.save(next); await this.bind(ws, pid); this.broadcast(); }
     }
   }
 
@@ -167,6 +186,7 @@ export class Room implements DurableObject {
       // Closed by the host, or nobody connected and the idle alarm fired: drop the room.
       await this.ctx.storage.deleteAll();
       this.state = null;
+      this.keys = null;
       return;
     }
     await this.schedule(s);
