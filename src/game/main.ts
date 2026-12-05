@@ -430,6 +430,11 @@ function holdCard(s: State) {
 function roomView() {
   const s = ui.state;
   if (!s) {
+    if (ui.status === 'denied') {
+      return `<main class="wrap">${top()}<h1 class="title">Couldn't verify you</h1>
+      <section class="card"><p class="lead">The room didn't accept this tab. Close it and open the room link again to join as yourself.</p></section>
+      <button type="button" class="btn primary big" data-do="toCode">Enter a code</button></main>`;
+    }
     if (ui.status === 'missing') {
       return `<main class="wrap">${top()}<h1 class="title">No room with that code</h1>
       <section class="card"><p class="lead">Room <b>${esc(ui.code)}</b> isn't open. Check the code with your host.</p>

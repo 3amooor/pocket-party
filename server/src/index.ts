@@ -15,7 +15,20 @@ const CLOSED_MS = 10 * 60 * 1000; // a closed game's room is wiped 10 minutes la
 
 interface Env { ROOMS: DurableObjectNamespace; ALLOWED_ORIGINS?: string }
 
+// Player ids are public (every client sees them in the room state), so an id alone proves nothing.
+// Each browser also holds a secret key and sends it as its first message ("hello"). The first key
+// seen for an id is remembered (as a hash only, never sent out) and every later connection with
+// that id has to match it. Until a socket has said hello it gets no state and its actions are ignored.
+const KEY_RE = /^[a-zA-Z0-9]{16,64}$/;
+const MAX_KEYS = 100; // a room is at most 18 players plus spectators; this only stops junk filling storage
+
+async function sha256(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 type ClientMsg =
+  | { t: 'hello'; key: string }
   | { t: 'create'; name: string; settings?: Partial<Settings> }
   | { t: 'act'; a: Action }
   | { t: 'ping' };
@@ -70,16 +83,37 @@ export class Room implements DurableObject {
     const pair = new WebSocketPair();
     const code = url.pathname.slice(-4);
     this.ctx.acceptWebSocket(pair[1], [pid, code]);
-    const s = await this.load();
-    if (s) {
-      const next = setOnline(s, pid, true);
-      if (next !== s) await this.save(next);
-      this.send(pair[1], pid);
-      if (next !== s) this.broadcast();
-    } else {
-      pair[1].send(JSON.stringify({ t: 'empty' }));
-    }
+    // Nothing is sent until the client proves who it is with its "hello" message.
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private authed(ws: WebSocket): boolean {
+    return (ws.deserializeAttachment() as { ok?: boolean } | null)?.ok === true;
+  }
+
+  private deny(ws: WebSocket) {
+    try { ws.send('{"t":"denied"}'); ws.close(4403, 'Denied'); } catch { /* closed */ }
+  }
+
+  private async hello(ws: WebSocket, pid: string, key: unknown) {
+    if (this.authed(ws)) return;
+    if (typeof key !== 'string' || !KEY_RE.test(key)) return this.deny(ws);
+    const hash = await sha256(key);
+    const keys = (await this.ctx.storage.get<Record<string, string>>('keys')) ?? {};
+    if (keys[pid] === undefined) {
+      if (Object.keys(keys).length >= MAX_KEYS) return this.deny(ws);
+      keys[pid] = hash;
+      await this.ctx.storage.put('keys', keys);
+    } else if (keys[pid] !== hash) {
+      return this.deny(ws); // someone else is using this id
+    }
+    ws.serializeAttachment({ ok: true });
+    const s = await this.load();
+    if (!s) { ws.send(JSON.stringify({ t: 'empty' })); return; }
+    const next = setOnline(s, pid, true);
+    if (next !== s) await this.save(next);
+    this.send(ws, pid);
+    if (next !== s) this.broadcast();
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -91,6 +125,8 @@ export class Room implements DurableObject {
     const s = await this.load();
 
     if (msg.t === 'ping') { ws.send(JSON.stringify({ t: 'pong', now })); return; }
+    if (msg.t === 'hello') { await this.hello(ws, pid, msg.key); return; }
+    if (!this.authed(ws)) return;
 
     if (msg.t === 'create') {
       if (s) { ws.send(JSON.stringify({ t: 'taken' })); return; }
@@ -109,8 +145,9 @@ export class Room implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket) {
+    if (!this.authed(ws)) return; // never said hello, so it never counted as online
     const [pid] = this.ctx.getTags(ws);
-    const stillHere = this.ctx.getWebSockets(pid).some((w) => w !== ws);
+    const stillHere = this.ctx.getWebSockets(pid).some((w) => w !== ws && this.authed(w));
     const s = await this.load();
     if (s && !stillHere) {
       const next = setOnline(s, pid, false);
@@ -126,7 +163,7 @@ export class Room implements DurableObject {
     if (next !== s) { await this.save(next); this.broadcast(); return; }
     const touched = (await this.ctx.storage.get<number>('touched')) ?? 0;
     const closed = s.phase === 'closed';
-    if ((closed ? now - touched >= CLOSED_MS : !this.ctx.getWebSockets().length && now - touched >= IDLE_MS)) {
+    if ((closed ? now - touched >= CLOSED_MS : !this.ctx.getWebSockets().some((w) => this.authed(w)) && now - touched >= IDLE_MS)) {
       // Closed by the host, or nobody connected and the idle alarm fired: drop the room.
       await this.ctx.storage.deleteAll();
       this.state = null;
@@ -141,6 +178,6 @@ export class Room implements DurableObject {
   }
 
   private broadcast() {
-    for (const ws of this.ctx.getWebSockets()) this.send(ws, this.ctx.getTags(ws)[0]);
+    for (const ws of this.ctx.getWebSockets()) if (this.authed(ws)) this.send(ws, this.ctx.getTags(ws)[0]);
   }
 }

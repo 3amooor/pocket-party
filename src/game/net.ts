@@ -9,7 +9,7 @@ import {
   createState, reduce, setOnline, viewFor,
 } from '../shared/logic';
 
-export type Status = 'connecting' | 'open' | 'offline' | 'missing' | 'taken';
+export type Status = 'connecting' | 'open' | 'offline' | 'missing' | 'taken' | 'denied';
 
 export interface Handlers {
   state(s: State): void;
@@ -41,17 +41,32 @@ export function playerId(): string {
   return id;
 }
 
+/**
+ * Secret that proves this tab is the player it says it is. The player id is public (everyone sees
+ * it in the room state), so the room server also asks for this key. It never goes into the state
+ * and the server only keeps a hash of it.
+ */
+function playerKey(): string {
+  let key = sessionStorage.getItem('pp-key');
+  if (!key) {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    key = Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+    sessionStorage.setItem('pp-key', key);
+  }
+  return key;
+}
+
 export function roomExistsLocally(code: string): boolean {
   return localStorage.getItem(storeKey(code)) !== null;
 }
 
 export function connect(code: string, pid: string, bank: WordBank, h: Handlers, create?: CreateInfo): Conn {
-  return TEST_MODE ? connectLocal(code, pid, bank, h, create) : connectServer(code, pid, h, create);
+  return TEST_MODE ? connectLocal(code, pid, bank, h, create) : connectServer(code, pid, playerKey(), h, create);
 }
 
 /* ---------- room server ---------- */
 
-function connectServer(code: string, pid: string, h: Handlers, create?: CreateInfo): Conn {
+function connectServer(code: string, pid: string, key: string, h: Handlers, create?: CreateInfo): Conn {
   const url = `${ROOM_SERVER.replace(/\/$/, '')}/room/${code}?pid=${pid}`;
   let ws: WebSocket | null = null;
   let closed = false;
@@ -71,6 +86,7 @@ function connectServer(code: string, pid: string, h: Handlers, create?: CreateIn
     ws = new WebSocket(url);
     ws.onopen = () => {
       retry = 0;
+      ws!.send(JSON.stringify({ t: 'hello', key })); // must come first: the server ignores everything until it
       for (const raw of queue) ws!.send(raw);
       queue = [];
     };
@@ -83,6 +99,7 @@ function connectServer(code: string, pid: string, h: Handlers, create?: CreateIn
         if (pending) ws!.send(JSON.stringify({ t: 'create', name: pending.name, settings: pending.settings }));
         else h.status('missing');
       } else if (m.t === 'taken') h.status('taken');
+      else if (m.t === 'denied') { closed = true; h.status('denied'); } // not retried: the answer won't change
     };
     ws.onclose = () => {
       if (closed) return;
