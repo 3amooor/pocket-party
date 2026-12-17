@@ -306,7 +306,8 @@ function hostControls(s: State) {
   }
   return `<div class="host"><p class="label">Host</p><div class="row">
     <button type="button" class="btn" data-do="${t.pausedLeft ? 'resume' : 'pause'}">${t.pausedLeft ? 'Resume' : 'Pause'}</button>
-    <button type="button" class="btn" data-do="addTime">+15 s</button>
+    <button type="button" class="btn" data-do="subTime">−10 s</button>
+    <button type="button" class="btn" data-do="addTime">+10 s</button>
     <button type="button" class="btn" data-do="endTurn">End turn</button>
     <button type="button" class="btn" data-do="redo">New words</button>
     <button type="button" class="btn" data-do="skip">Skip</button></div></div>`;
@@ -704,7 +705,8 @@ const handlers: Record<string, (arg: string) => void> = {
   },
   pause: () => act({ t: 'pause' }),
   resume: () => act({ t: 'resume' }),
-  addTime: () => act({ t: 'addTime', seconds: 15 }),
+  addTime: () => act({ t: 'addTime', seconds: 10 }),
+  subTime: () => act({ t: 'addTime', seconds: -10 }),
   endTurn: () => act({ t: 'endTurn' }),
   mark: (i) => {
     const w = ui.state?.turn?.words[Number(i)];
