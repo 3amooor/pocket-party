@@ -435,13 +435,15 @@ function apply(s: State, a: Action, from: string, me: Player | undefined, isHost
  * while the turn is running; everyone sees them once the turn is over.
  */
 export function viewFor(s: State, playerId: string): State {
+  // `used` holds the words just dealt, so no one gets it: only the rules need it.
+  const v: State = { ...s, used: [] };
   const turn = s.turn;
-  if (!turn || (s.phase !== 'playing' && s.phase !== 'ready')) return s;
+  if (!turn || (s.phase !== 'playing' && s.phase !== 'ready')) return v;
   const me = s.players.find((p) => p.id === playerId);
   // Someone who hasn't joined yet gets no words either.
   const hidden = !me || (me.team === turn.team && me.id !== turn.describer);
-  if (!hidden) return s;
-  return { ...s, turn: { ...turn, words: turn.words.map((w) => ({ ...w, text: '' })) } };
+  if (!hidden) return v;
+  return { ...v, turn: { ...turn, words: turn.words.map((w) => ({ ...w, text: '' })) } };
 }
 
 export function setOnline(s: State, id: string, online: boolean): State {
