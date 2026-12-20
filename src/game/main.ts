@@ -242,6 +242,11 @@ function hostLobby(s: State) {
   </section>
 
   <section class="card">
+    <h2>Words from earlier games</h2>
+    <div class="set"><span><b>Include them</b><small>${(s.pastCount ?? 0) ? `${s.pastCount} words already used in this room` : 'None yet. This fills up after your first game.'}</small></span><button type="button" class="switch" role="switch" aria-checked="${!!s.settings.includePast}" aria-label="Include words from earlier games" data-do="includePast"${(s.pastCount ?? 0) ? '' : ' disabled'}><i></i></button></div>
+  </section>
+
+  <section class="card">
     <h2>Rules for this game</h2>
     <div class="set"><span><b>Turn length</b><small>Seconds per turn</small></span>${stepper(`${s.settings.turnSeconds}s`, 'secs-', 'secs+', 'Turn length')}</div>
     <div class="set"><span><b>Target</b><small>Points needed to win</small></span>${stepper(String(s.settings.pointsToWin), 'pts-', 'pts+', 'Points to win')}</div>
@@ -261,7 +266,7 @@ function playerLobby(s: State) {
     <p class="lead">${nameOf(s, s.hostId)} starts the game when everyone's here. Wrong team? Ask the host to move you.</p>
     ${teamBoxes(s, 'view')}
   </section>
-  <p class="note center">${s.settings.turnSeconds}-second turns · target ${s.settings.pointsToWin} points</p>
+  <p class="note center">${s.settings.turnSeconds}-second turns · target ${s.settings.pointsToWin} points${s.pastCount ? ` · words from earlier games ${s.settings.includePast ? 'included' : 'left out'}` : ''}</p>
 </main>`;
 }
 
@@ -675,6 +680,7 @@ const handlers: Record<string, (arg: string) => void> = {
   'pts-': () => settings({ pointsToWin: ui.state!.settings.pointsToWin - 5 }),
   'pts+': () => settings({ pointsToWin: ui.state!.settings.pointsToWin + 5 }),
   showCats: () => settings({ showCategories: !ui.state!.settings.showCategories }),
+  includePast: () => settings({ includePast: !ui.state!.settings.includePast }),
   cat: (id) => {
     const cur = ui.state!.settings.categories;
     settings({ categories: cur.includes(id) ? cur.filter((c) => c !== id) : [...cur, id] });

@@ -165,6 +165,7 @@ body.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; 
 .switch { position: relative; flex: none; inline-size: 3.25rem; block-size: 2rem; border-radius: 99px; border: 0; background: var(--line); }
 .switch i { position: absolute; inset-block-start: .25rem; inset-inline-start: .25rem; inline-size: 1.5rem; block-size: 1.5rem; border-radius: 50%; background: var(--text); transition: transform .15s; }
 .switch[aria-checked="true"] { background: var(--accent); }
+.switch:disabled { opacity: .4; cursor: not-allowed; }
 .switch[aria-checked="true"] i { transform: translateX(1.25rem); }
 [dir="rtl"] .switch[aria-checked="true"] i { transform: translateX(-1.25rem); }
 .why { text-align: center; color: var(--bad); font-weight: 600; }

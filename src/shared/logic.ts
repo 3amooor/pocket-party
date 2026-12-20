@@ -16,6 +16,7 @@ export interface Settings {
   pointsToWin: number;    // 5..50
   showCategories: boolean;
   categories: string[];   // selected category ids
+  includePast?: boolean;  // allow words this room used in earlier games (default: no)
 }
 
 export interface TurnWord { text: string; cat: string; mark: Mark }
@@ -38,6 +39,8 @@ export interface State {
   scores: number[];
   turn: Turn | null;
   used: string[];         // words already drawn this game
+  before?: string[];      // words drawn in earlier games of this room
+  pastCount?: number;     // view only: how many words earlier games used (the lists themselves never reach players)
   lastDescriber: Record<number, string>;
   nextTeam: number;
   held?: boolean;         // on hold: a team has only 1 player (waiting for someone to join)
@@ -96,6 +99,7 @@ export function defaultSettings(bank: WordBank): Settings {
     pointsToWin: 20,
     showCategories: true,
     categories: bank.categories.map((c) => c.id),
+    includePast: false,
   };
 }
 
@@ -109,6 +113,7 @@ export function createState(code: string, hostId: string, hostName: string, sett
     scores: Array(settings.teams).fill(0),
     turn: null,
     used: [],
+    before: [],
     lastDescriber: {},
     nextTeam: 0,
     winner: null,
@@ -213,13 +218,17 @@ function drawWords(s: State, bank: WordBank, count: number, rand: () => number):
   }
   const total = cats.reduce((n, c) => n + c.words.length, 0);
   const used = new Set(s.used);
+  // Words from earlier games are left out unless the host allows them.
+  const past = s.settings.includePast ? new Set<string>() : new Set(s.before ?? []);
   const words: TurnWord[] = [];
   let order: typeof cats = [];
   while (words.length < count && words.length < total) {
     if (!order.length) order = cats.slice();
     const [c] = order.splice(Math.floor(rand() * order.length), 1);
     const open = (w: string) => !words.some((x) => x.text === w);
-    let fresh = c.words.filter((w) => !used.has(w) && open(w));
+    let fresh = c.words.filter((w) => !used.has(w) && !past.has(w) && open(w));
+    // Nothing new left in this category: use its earlier-game words before starting over.
+    if (!fresh.length) fresh = c.words.filter((w) => !used.has(w) && open(w));
     if (!fresh.length) {
       for (const w of c.words) used.delete(w);
       fresh = c.words.filter(open);
@@ -352,13 +361,16 @@ function apply(s: State, a: Action, from: string, me: Player | undefined, isHost
       if (p.turnSeconds !== undefined) settings.turnSeconds = clamp(Math.round(p.turnSeconds), 20, 120);
       if (p.pointsToWin !== undefined) settings.pointsToWin = clamp(Math.round(p.pointsToWin), 5, 50);
       if (p.showCategories !== undefined) settings.showCategories = !!p.showCategories;
+      if (p.includePast !== undefined) settings.includePast = !!p.includePast;
       if (Array.isArray(p.categories)) settings.categories = p.categories.filter((id) => bank.categories.some((c) => c.id === id));
       const players = s.players.map((pl) => (pl.team >= settings.teams ? { ...pl, team: pl.team % settings.teams } : pl));
       return { ...s, settings, players, scores: Array(settings.teams).fill(0) };
     }
     case 'start': {
       if (s.phase !== 'lobby' || canStart(s)) return s;
-      const fresh: State = { ...s, scores: Array(s.settings.teams).fill(0), used: [], lastDescriber: {}, winner: null };
+      // This game's words join the earlier ones, so later games can leave them out.
+      const before = [...new Set([...(s.before ?? []), ...s.used])];
+      const fresh: State = { ...s, scores: Array(s.settings.teams).fill(0), used: [], before, lastDescriber: {}, winner: null };
       const first = activeTeams(fresh)[0];
       return beginTurn(fresh, first, 1, rand);
     }
@@ -436,7 +448,7 @@ function apply(s: State, a: Action, from: string, me: Player | undefined, isHost
  */
 export function viewFor(s: State, playerId: string): State {
   // `used` holds the words just dealt, so no one gets it: only the rules need it.
-  const v: State = { ...s, used: [] };
+  const v: State = { ...s, used: [], before: [], pastCount: new Set([...(s.before ?? []), ...s.used]).size };
   const turn = s.turn;
   if (!turn || (s.phase !== 'playing' && s.phase !== 'ready')) return v;
   const me = s.players.find((p) => p.id === playerId);
